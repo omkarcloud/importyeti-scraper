@@ -1,0 +1,11 @@
+services:
+  importyeti-scraper:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      # Optional: your own connection gives you about 20 pages (ImportYeti asks for a login
+      # after 25 page views per IP address). For more, set a rotating datacenter proxy.
+      # - IMPORTYETI_PROXY=http://user:pass@host:port
