@@ -85,9 +85,32 @@ def _name(value):
 
 def _domain(value):
     """A website as the site writes it ('apple.com'); None for a value that is no domain (the site
-    gives Tesla's as 'tes', 2026-12-02)."""
+    gives Tesla's as 'tes', 2026-12-02) or a domain cut short at a dot or one letter after it
+    ('sea.samsung.', 'samsung.c')."""
     site = _text(value)
-    return site if site and "." in site.strip(".") and " " not in site else None
+    if not site or " " in site or site.endswith(".") or "." not in site.lstrip("."):
+        return None
+    return site if len(site.rsplit(".", 1)[1]) >= 2 else None
+
+
+def _cut_short(domain, domains):
+    """True when another listed domain goes on from `domain` in the middle of a label: the site read
+    the domain off a bill that cut it ('sea.samsung.co' next to 'sea.samsung.com'). 'foo.com' next to
+    'foo.com.cn' is two domains."""
+    return any(len(other) > len(domain) and other.startswith(domain) and other[len(domain)] != "."
+               for other in domains)
+
+
+def _websites(website, listed):
+    """The website and the other websites, without the copies the site cut short (Samsung Electronics
+    America: 'sea.samsung.co' as the website, 'sea.samsung.com' among the others, 2026-12-02). A website
+    that is such a copy becomes the most mentioned listed domain it starts."""
+    domains = [item["website"] for item in listed]
+    whole = [item for item in listed if not _cut_short(item["website"], domains)]
+    if website and _cut_short(website, domains):
+        longer = [item for item in whole if item["website"].startswith(website)]
+        website = max(longer, key=lambda item: item["mentions"] or 0)["website"] if longer else website
+    return website, whole
 
 
 def _month(value):
@@ -327,6 +350,17 @@ def _shipment(row, owner=None):
     }
 
 
+def _name_bill_companies(shipments, parties):
+    """An HS code or location page's bills give the US importer by its link, address and country only;
+    the page's own table of companies often names it (the same slug). Fills those names in place."""
+    names = {row["slug"]: row["name"] for row in parties
+             if row["type"] == refs.COMPANY and row["slug"] and row["name"]}
+    for bill in shipments:
+        company = bill["company"]
+        if not company["name"]:
+            company["name"] = names.get(company["slug"])
+
+
 def _valued_shipment(row):
     """One bill of lading with its customs value (`cif_bol`)."""
     row = as_dict(row)
@@ -513,9 +547,11 @@ def parse_profile(html):
     countries, continents = _countries(data.get("country_graph_legend"))
     owner = {"name": _text(data.get("company_name")), "slug": slug, "type": kind,
              "link": f"{refs.SITE}/{kind}/{slug}" if kind and slug else None}
-    other_websites = [{"website": _domain(item.get("website")), "mentions": to_int(item.get("frequency"))}
-                      for item in map(as_dict, as_list(_referenced(data.get("company_other_websites"), rows)))
-                      if _domain(as_dict(item).get("website"))]
+    website, other_websites = _websites(
+        _domain(data.get("company_website")),
+        [{"website": _domain(item.get("website")), "mentions": to_int(item.get("frequency"))}
+         for item in map(as_dict, as_list(_referenced(data.get("company_other_websites"), rows)))
+         if _domain(as_dict(item).get("website"))])
     bookmarks = as_dict(data.get("bookmarks"))
     record = {
         "slug": slug,
@@ -523,7 +559,7 @@ def parse_profile(html):
         "type": kind,
         "link": owner["link"],
         "also_known_as": [name for name in map(_text, as_list(data.get("company_also_known_names"))) if name],
-        "website": _domain(data.get("company_website")),
+        "website": website,
         "other_websites": other_websites,
         "country": _text(data.get("serp_country")),
         "country_code": _text(data.get("serp_country_code")),
@@ -683,6 +719,8 @@ def parse_hs_code(html):
         return None
     wrapper = _first(rows, "codeTitle", "data") or {}
     head, tail, hs_lookup, table = _aggregate(data, rows)
+    companies = [_party_row(row) for row in as_list(data.get("company_table"))]
+    _name_bill_companies(tail["shipments"], companies)
     countries, continents = _countries(data.get("country_graph_legend"))
     code = _text(data.get("hs_code"))
     volumes = as_dict(table.get("shipments_by_country"))
@@ -700,7 +738,7 @@ def parse_hs_code(html):
         "tariff_lines": [{"hs_code": _text(item.get("hs_code")), "description": _text(item.get("description")),
                           "tariff": _text(item.get("tariff"))}
                          for item in map(as_dict, as_list(data.get("hs_code_data")))],
-        "companies": [_party_row(row) for row in as_list(data.get("company_table"))],
+        "companies": companies,
         "suppliers": [_party_row(row) for row in as_list(data.get("vendor_table"))],
         "party_hs_codes": _hs_code_index(hs_lookup),
         "supplier_countries": countries,
@@ -733,6 +771,8 @@ def parse_location(html):
     if not data:
         return None
     head, tail, hs_lookup, _table = _aggregate(data, rows)
+    parties = [_party_row(row) for row in as_list(data.get("vendor_table"))]
+    _name_bill_companies(tail["shipments"], parties)
     path = _text(data.get("url")) or ""
     parts = [part for part in path.split("/") if part]
     kind = parts[1] if len(parts) > 2 and parts[1] in refs.KINDS else None
@@ -749,7 +789,7 @@ def parse_location(html):
                      "link": refs.site_link(item.get("url"))}
                     for item in map(as_dict, as_list(data.get("geo_code_parents")))],
         **head,
-        "parties": [_party_row(row) for row in as_list(data.get("vendor_table"))],
+        "parties": parties,
         "party_hs_codes": _hs_code_index(hs_lookup),
         "hs_codes": _hs_tree(data.get("hs_codes")),
         "trade_lanes": _lanes(data.get("lane_permutations")),

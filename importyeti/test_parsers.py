@@ -279,6 +279,25 @@ def test_a_website_is_a_domain_or_null():
     assert parsers._domain("apple.com") == "apple.com" and parsers._domain(" www.wal-mart.com ") == "www.wal-mart.com"
     assert parsers._domain("tes") is None and parsers._domain("apple .com") is None and parsers._domain(".com") is None
     assert parsers._domain("") is None and parsers._domain(None) is None and parsers._domain(42) is None
+    assert parsers._domain("sea.samsung.") is None and parsers._domain("samsung.c") is None
+    assert parsers._domain("samsung.co") == "samsung.co"
+
+
+def test_websites_cut_short_by_the_site_give_way_to_the_whole_domain():
+    # Samsung Electronics America as the site lists it (2026-12-02), after _domain dropped
+    # 'sea.samsung.', 'samsung.c' and 'sea.samsung.c'.
+    listed = [{"website": "sea.samsung.com", "mentions": 222}, {"website": "samsung.co", "mentions": 38},
+              {"website": "partner.sea.samsung.com", "mentions": 11}, {"website": "samsung.com", "mentions": 10734},
+              {"website": "partner.samsu", "mentions": 8}, {"website": "partner.samsung.com", "mentions": 1},
+              {"website": "partner.sea.samsung.co", "mentions": 1}, {"website": "lowes.com", "mentions": 3}]
+    website, whole = parsers._websites("sea.samsung.co", listed)
+    assert website == "sea.samsung.com"
+    assert [item["website"] for item in whole] == ["sea.samsung.com", "partner.sea.samsung.com", "samsung.com",
+                                                   "partner.samsung.com", "lowes.com"]
+    # a domain followed by more labels is another domain, and a website nobody continues stays
+    website, whole = parsers._websites("foo.com", [{"website": "foo.com.cn", "mentions": 4}])
+    assert website == "foo.com" and whole == [{"website": "foo.com.cn", "mentions": 4}]
+    assert parsers._websites(None, []) == (None, [])
 
 
 def test_largest_profile_resolves_its_other_websites():
@@ -387,6 +406,21 @@ def test_hs_code_page_of_a_newer_code():
     assert smartphones["companies"][0]["name"] == "Samsung Electronics America Incorpo"
     assert smartphones["database_updated"] == "2026-11-18"
     assert_clean(smartphones)
+
+
+def test_bills_of_a_page_take_the_importer_name_from_its_company_table():
+    # the bills of an HS code or a location give the US importer by its link only; the page's own
+    # company table names it when it lists the same slug
+    smartphones = parsers.parse_hs_code(page("hs_code_851713_smartphones"))
+    bill = smartphones["shipments"][0]
+    assert bill["company"]["slug"] == "samsung-electronics-mexico-s-a-de"
+    assert bill["company"]["name"] == "Samsung Electronics Mexico S A De"
+    assert all(bill["company"]["name"] for bill in smartphones["shipments"])
+    code = parsers.parse_hs_code(page("hs_code_851762"))
+    assert code["shipments"][0]["company"]["name"] is None            # Iridium is not in the page's top 50
+    assert sum(1 for bill in code["shipments"] if bill["company"]["name"]) == 37
+    china = parsers.parse_location(page("location_supplier_china"))  # its table holds suppliers
+    assert not any(bill["company"]["name"] for bill in china["shipments"])
 
 
 def test_hs_search_of_one_code():
